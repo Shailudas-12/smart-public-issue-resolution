@@ -1,0 +1,6 @@
+{
+  "name": "CivicConnect – Smart Public Issue Reporting System",
+  "description": "Connecting Citizens, Building Better Communities. Report public issues, track complaint progress, and resolve civic grievances.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": []
+}

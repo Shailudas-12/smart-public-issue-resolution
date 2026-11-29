@@ -1,0 +1,162 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Verified strictly via Firebase Auth Custom Claim (admin: true) set by Admin SDK
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function isValidStatus(status) {
+      return status in ['SUBMITTED', 'UNDER_REVIEW', 'IN_PROGRESS', 'COMPLETED', 'REJECTED'];
+    }
+
+    function isValidCitizenCreate(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'mobileNumber', 'role', 'createdAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.role == 'CITIZEN'
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('mobileNumber' in data) || (data.mobileNumber is string && data.mobileNumber.size() >= 10 && data.mobileNumber.size() <= 20))
+        && data.createdAt == request.time;
+    }
+
+    function isValidCitizenUpdate(data) {
+      return data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && (!('mobileNumber' in data) || (data.mobileNumber is string && data.mobileNumber.size() >= 10 && data.mobileNumber.size() <= 20))
+        && data.uid == existing().uid
+        && data.role == existing().role
+        && data.email == existing().email
+        && data.createdAt == existing().createdAt;
+    }
+
+    function isValidComplaintCreate(data) {
+      return data.keys().hasAll([
+          'complaintId', 'userId', 'citizenName', 'citizenEmail', 'title', 'category',
+          'description', 'location', 'photoURL', 'status',
+          'resolutionNote', 'rejectionReason', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'complaintId', 'userId', 'citizenName', 'citizenEmail', 'title', 'category',
+          'description', 'location', 'latitude', 'longitude', 'photoURL',
+          'status', 'adminRemarks', 'resolutionNote', 'rejectionReason',
+          'createdAt', 'updatedAt', 'completedAt'
+        ])
+        && data.userId == request.auth.uid
+        && data.complaintId is string && data.complaintId.size() >= 6 && data.complaintId.size() <= 40
+        && data.citizenName is string && data.citizenName.size() >= 2 && data.citizenName.size() <= 120
+        && data.citizenEmail is string && data.citizenEmail.size() >= 3 && data.citizenEmail.size() <= 254
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 200
+        && data.category is string && data.category.size() >= 3 && data.category.size() <= 80
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 4000
+        && data.location is string && data.location.size() >= 3 && data.location.size() <= 300
+        && (!('latitude' in data) || data.latitude == null || data.latitude is number)
+        && (!('longitude' in data) || data.longitude == null || data.longitude is number)
+        && data.photoURL is string && data.photoURL.size() <= 2000
+        && data.status == 'SUBMITTED'
+        && (!('adminRemarks' in data) || data.adminRemarks == '')
+        && data.resolutionNote == ''
+        && data.rejectionReason == ''
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && (!('completedAt' in data) || data.completedAt == null);
+    }
+
+    function isValidAdminComplaintUpdate(data) {
+      return isValidStatus(data.status)
+        && data.userId == existing().userId
+        && data.complaintId == existing().complaintId
+        && data.createdAt == existing().createdAt
+        && (!('adminRemarks' in data) || (data.adminRemarks is string && data.adminRemarks.size() <= 2000))
+        && data.resolutionNote is string && data.resolutionNote.size() <= 2000
+        && data.rejectionReason is string && data.rejectionReason.size() <= 2000
+        && data.updatedAt == request.time
+        && (data.status != 'COMPLETED' || data.resolutionNote.size() > 0)
+        && (data.status != 'REJECTED' || data.rejectionReason.size() > 0);
+    }
+
+    // COLLECTION: users
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) && isValidCitizenCreate(incoming(), userId);
+      allow update: if isValidId(userId) && isOwner(userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'mobileNumber'])
+        && isValidCitizenUpdate(incoming());
+      allow delete: if false;
+    }
+
+    // COLLECTION: admins (Admin SDK managed only)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // COLLECTION: complaints
+    match /complaints/{docId} {
+      allow get: if isValidId(docId) && ((isSignedIn() && existing().userId == request.auth.uid) || isAdmin());
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(docId) && isSignedIn() && isValidComplaintCreate(incoming());
+      allow update: if isValidId(docId) && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminRemarks', 'resolutionNote', 'rejectionReason', 'updatedAt', 'completedAt'
+        ])
+        && isValidAdminComplaintUpdate(incoming());
+      allow delete: if false;
+    }
+
+    // COLLECTION: stats (Non-PII aggregate counters for public landing page)
+    match /stats/{statId} {
+      allow get: if statId == 'summary';
+      allow list: if false;
+      allow create: if statId == 'summary' && isSignedIn()
+        && incoming().keys().hasAll(['totalComplaints', 'completedComplaints', 'pendingComplaints', 'updatedAt'])
+        && incoming().keys().hasOnly(['totalComplaints', 'completedComplaints', 'pendingComplaints', 'updatedAt'])
+        && incoming().totalComplaints == 1
+        && incoming().completedComplaints == 0
+        && incoming().pendingComplaints == 1
+        && incoming().updatedAt == request.time;
+      allow update: if statId == 'summary' && (
+        isAdmin() || (
+          isSignedIn()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'totalComplaints', 'completedComplaints', 'pendingComplaints', 'updatedAt'
+          ])
+          && incoming().totalComplaints == existing().totalComplaints + 1
+          && incoming().pendingComplaints == existing().pendingComplaints + 1
+          && incoming().completedComplaints == existing().completedComplaints
+          && incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if false;
+    }
+  }
+}
